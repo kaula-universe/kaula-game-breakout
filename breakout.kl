@@ -1,4 +1,7 @@
-# 打砖块 —— 纯 Kaula 终端 TUI
+# 打砖块 —— 纯 Kaula 终端 TUI（现代语法版）
+#
+# 语法要点：class（砖墙数组/挡板/球状态）、interface 多态、enum + match、
+# lambda（捕获 stop / 发球随机方向）、字符串方法链、range 递减迭代。
 import std.io
 import std.time
 import std.random
@@ -11,8 +14,16 @@ const H = 18
 const ROWS = 4
 const COLS = 8
 const BW = 4
+const BRICKS = ROWS * COLS
 
-fn load_best(path: String) i64 {
+enum Phase { Ready, Running, Over, Cleared }
+
+interface Scorer {
+    fn score() i64
+    fn bestScore() i64
+}
+
+fn loadBest(path: String) i64 {
     bool exists = std.fs.fs_exists(path)
     if (!exists) {
         return 0
@@ -26,54 +37,308 @@ fn load_best(path: String) i64 {
         return 0
     }
     String text = std.string.create(data)
-    if (as<i64>(std.string.length(text)) == 0) {
+    if (text.length() == 0) {
         return 0
     }
     return std.string.to_int(text)
 }
 
-fn save_best(path: String, best: i64) bool {
-    String text = std.string.create_from_int(best)
-    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
+fn saveBest(path: String, value: i64) bool {
+    String text = std.string.create_from_int(value)
+    bool ok = std.fs.fs_write_file(path, text, text.length())
     return ok
 }
 
-fn write_stats(path: String, score: i64, best: i64, status: String) bool {
-    String a = std.string.concat(std.string.create("score="), std.string.create_from_int(score))
-    String b = std.string.concat(std.string.create("\nbest="), std.string.create_from_int(best))
+fn writeStats(path: String, s: Scorer, status: String) bool {
+    String a = std.string.concat(std.string.create("score="), std.string.create_from_int(s.score()))
+    String b = std.string.concat(std.string.create("\nbest="), std.string.create_from_int(s.bestScore()))
     String c = std.string.concat(std.string.create("\nstatus="), status)
     String text = std.string.concat(std.string.concat(a, b), std.string.concat(c, std.string.create("\n")))
-    bool ok = std.fs.fs_write_file(path, text, std.string.length(text))
+    bool ok = std.fs.fs_write_file(path, text, text.length())
     return ok
+}
+
+class Breakout implements Scorer {
+    bricks: [32]i32
+    paddle: i32
+    ballX: i32
+    ballY: i32
+    dx: i32
+    dy: i32
+    launched: bool
+    lives: i64
+    pts: i64
+    best: i64
+    remaining: i64
+    phase: Phase
+    tickMs: i64
+    nextTick: i64
+    savePath: String
+    statsPath: String
+    title: String
+
+    constructor(String save, String stats) {
+        self.savePath = save
+        self.statsPath = stats
+        String raw = std.string.create("  breakout  ")
+        String trimmed = raw.trim()
+        String upper = trimmed.to_upper()
+        self.title = upper
+        self.best = loadBest(save)
+        self.pts = 0
+        self.lives = 3
+        self.paddle = 13
+        self.ballX = 15
+        self.ballY = 16
+        self.dx = 1
+        self.dy = -1
+        self.launched = false
+        self.remaining = BRICKS
+        self.phase = Phase.Ready
+        self.tickMs = 60
+        self.nextTick = std.time.time_now_ms()
+        for i in range(BRICKS) {
+            self.bricks[i] = 1
+        }
+    }
+
+    fn score() i64 {
+        return self.pts
+    }
+
+    fn bestScore() i64 {
+        return self.best
+    }
+
+    fn reset() {
+        for i in range(BRICKS) {
+            self.bricks[i] = 1
+        }
+        self.paddle = 13
+        self.ballX = 15
+        self.ballY = 16
+        self.dx = 1
+        self.dy = -1
+        self.launched = false
+        self.lives = 3
+        self.pts = 0
+        self.remaining = BRICKS
+        self.phase = Phase.Ready
+        self.nextTick = std.time.time_now_ms()
+    }
+
+    fn movePaddle(i64 dir) {
+        self.paddle = self.paddle + as<i32>(dir)
+        if (self.paddle < 1) {
+            self.paddle = 1
+        }
+        if (self.paddle > W - 6) {
+            self.paddle = W - 6
+        }
+        if (!self.launched) {
+            self.ballX = self.paddle + 2
+        }
+    }
+
+    fn launch() {
+        if (self.launched) {
+            return
+        }
+        auto rnd = fn(i64 n) i64 { return std.random.random_range_i64(0, n) }
+        self.launched = true
+        self.phase = Phase.Running
+        self.ballY = 15
+        i64 pick = rnd(2)
+        if (pick == 0) {
+            self.dx = -1
+        } else {
+            self.dx = 1
+        }
+        self.dy = -1
+    }
+
+    fn hitBrick(i32 x, i32 y) bool {
+        if (y < 2 || y >= 2 + ROWS) {
+            return false
+        }
+        i64 row = as<i64>(y) - 2
+        i64 col = as<i64>(x) / BW
+        if (col < 0 || col >= COLS) {
+            return false
+        }
+        i64 idx = row * COLS + col
+        if (self.bricks[idx] != 1) {
+            return false
+        }
+        self.bricks[idx] = 0
+        self.remaining = self.remaining - 1
+        self.pts = self.pts + 10
+        if (self.pts > self.best) {
+            self.best = self.pts
+        }
+        return true
+    }
+
+    fn step() {
+        if (self.phase != Phase.Running || !self.launched) {
+            return
+        }
+        i64 now = std.time.time_now_ms()
+        if (now < self.nextTick) {
+            return
+        }
+        self.nextTick = now + self.tickMs
+
+        self.ballX = self.ballX + self.dx
+        self.ballY = self.ballY + self.dy
+        if (self.ballX <= 0) {
+            self.ballX = 1
+            self.dx = -self.dx
+        }
+        if (self.ballX >= W - 1) {
+            self.ballX = W - 2
+            self.dx = -self.dx
+        }
+        if (self.ballY <= 0) {
+            self.ballY = 1
+            self.dy = -self.dy
+        }
+        bool hit = self.hitBrick(self.ballX, self.ballY)
+        if (hit) {
+            self.dy = -self.dy
+        }
+        if (self.ballY >= 16 && self.ballX >= self.paddle && self.ballX <= self.paddle + 4) {
+            self.ballY = 15
+            self.dy = -1
+            i64 edge = as<i64>(self.ballX) - as<i64>(self.paddle)
+            if (edge <= 1) {
+                self.dx = -1
+            } else if (edge >= 3) {
+                self.dx = 1
+            }
+        }
+        if (self.ballY >= H - 1) {
+            self.lives = self.lives - 1
+            self.launched = false
+            self.ballX = self.paddle + 2
+            self.ballY = 16
+            self.dx = 1
+            self.dy = -1
+            if (self.lives <= 0) {
+                self.phase = Phase.Over
+            } else {
+                self.phase = Phase.Ready
+            }
+        }
+        if (self.remaining <= 0) {
+            self.phase = Phase.Cleared
+        }
+    }
+
+    fn statusText() String {
+        String out = ""
+        match self.phase {
+            Ready => { out = std.string.create("ok") },
+            Running => { out = std.string.create("ok") },
+            Over => { out = std.string.create("gameover") },
+            Cleared => { out = std.string.create("cleared") },
+            _ => { out = std.string.create("ok") }
+        }
+        return out
+    }
+
+    fn draw() {
+        String scoreText = std.string.create_from_int(self.pts)
+        String bestText = std.string.create_from_int(self.best)
+        String livesText = std.string.create_from_int(self.lives)
+        String hud = std.string.concat(std.string.create("\x1b[H  "), self.title)
+        hud = std.string.concat(hud, std.string.create("  score="))
+        hud = std.string.concat(hud, scoreText)
+        hud = std.string.concat(hud, std.string.create("  best="))
+        hud = std.string.concat(hud, bestText)
+        hud = std.string.concat(hud, std.string.create("  lives="))
+        hud = std.string.concat(hud, livesText)
+        hud = std.string.concat(hud, std.string.create("   A/D move  SPACE launch  Q quit"))
+        std.io.println(hud)
+
+        String border = std.string.create("  +")
+        i64 bi = 0
+        while (bi < W) {
+            border = std.string.concat_char(border, '-')
+            bi = bi + 1
+        }
+        border = std.string.concat_char(border, '+')
+        std.io.println(border)
+
+        for y in range(H) {
+            String row = std.string.create("  |")
+            for x in range(W) {
+                char cell = ' '
+                if (y >= 2 && y < 2 + ROWS) {
+                    i64 rowB = as<i64>(y) - 2
+                    i64 colB = as<i64>(x) / BW
+                    i64 idx = rowB * COLS + colB
+                    if (self.bricks[idx] == 1) {
+                        cell = '#'
+                    }
+                }
+                if (y == 16 && x >= self.paddle && x <= self.paddle + 4) {
+                    cell = '='
+                }
+                if (x == self.ballX && y == self.ballY) {
+                    if (self.launched) {
+                        cell = 'O'
+                    } else {
+                        cell = 'o'
+                    }
+                }
+                row = std.string.concat_char(row, cell)
+            }
+            row = std.string.concat_char(row, '|')
+            std.io.println(row)
+        }
+        String bottom = std.string.create("  +")
+        i64 bj = 0
+        while (bj < W) {
+            bottom = std.string.concat_char(bottom, '-')
+            bj = bj + 1
+        }
+        bottom = std.string.concat_char(bottom, '+')
+        std.io.println(bottom)
+
+        if (self.phase == Phase.Cleared) {
+            std.io.println("        CLEARED!  R restart, Q quit")
+        } else if (self.phase == Phase.Over) {
+            std.io.println("        GAME OVER - R restart, Q quit")
+        } else if (!self.launched) {
+            std.io.println("        press SPACE to launch")
+        } else {
+            std.io.println("")
+        }
+    }
+
+    fn save() bool {
+        bool ok = saveBest(self.savePath, self.best)
+        return ok
+    }
 }
 
 fn main() {
     String stop = std.string.create(std.system.system_get_env("KAULA_ARCADE_STOP"))
     String save = std.string.create(std.system.system_get_env("KAULA_ARCADE_SAVE"))
     String stats = std.string.create(std.system.system_get_env("KAULA_ARCADE_STATS"))
-
     std.random.random_seed_from_time()
 
-    i32 bricks[32] = [1]
-    i64 score = 0
-    i64 best = load_best(save)
-    i64 lives = 3
-    i32 paddle = 13
-    i32 ballX = 15
-    i32 ballY = 16
-    i32 dx = 1
-    i32 dy = -1
-    bool launched = false
-    bool alive = true
-    bool cleared = false
+    Breakout g = Breakout(save, stats)
+    auto shouldStop = fn() bool {
+        bool gone = std.fs.fs_exists(stop)
+        return gone
+    }
     String status = std.string.create("ok")
-    i64 remaining = ROWS * COLS
 
     std.io.print("\x1b[?1049h\x1b[?25l\x1b[2J")
-    i64 nextTick = std.time.time_now_ms()
-
     while (true) {
-        bool stopNow = std.fs.fs_exists(stop)
+        bool stopNow = shouldStop()
         if (stopNow) {
             break
         }
@@ -82,186 +347,27 @@ fn main() {
             status = std.string.create("quit")
             break
         }
-        if (k == 114) {
-            for i in range(32) {
-                bricks[i] = 1
-            }
-            score = 0
-            lives = 3
-            paddle = 13
-            ballX = 15
-            ballY = 16
-            dx = 1
-            dy = -1
-            launched = false
-            alive = true
-            cleared = false
-            remaining = ROWS * COLS
-            status = std.string.create("ok")
+        match k {
+            97 => { g.movePaddle(-1) },
+            104 => { g.movePaddle(-1) },
+            100 => { g.movePaddle(1) },
+            108 => { g.movePaddle(1) },
+            32 => { g.launch() },
+            114 => { g.reset() },
+            _ => { }
         }
-        if (alive) {
-            if (k == 97 || k == 104) {
-                paddle = paddle - 1
-                if (paddle < 1) {
-                    paddle = 1
-                }
-                if (!launched) {
-                    ballX = paddle + 2
-                }
-            } else if (k == 100 || k == 108) {
-                paddle = paddle + 1
-                if (paddle > W - 6) {
-                    paddle = W - 6
-                }
-                if (!launched) {
-                    ballX = paddle + 2
-                }
-            } else if (k == 32 && !launched) {
-                launched = true
-                ballY = 15
-                if (std.random.random_range_i64(0, 2) == 0) {
-                    dx = -1
-                } else {
-                    dx = 1
-                }
-                dy = -1
-            }
-
-            i64 now = std.time.time_now_ms()
-            if (launched && now >= nextTick) {
-                nextTick = now + 60
-                ballX = ballX + dx
-                ballY = ballY + dy
-                if (ballX <= 0) {
-                    ballX = 1
-                    dx = -dx
-                }
-                if (ballX >= W - 1) {
-                    ballX = W - 2
-                    dx = -dx
-                }
-                if (ballY <= 0) {
-                    ballY = 1
-                    dy = -dy
-                }
-                # 砖块碰撞
-                if (ballY >= 2 && ballY < 2 + ROWS) {
-                    i64 rowHit = as<i64>(ballY) - 2
-                    i64 colHit = as<i64>(ballX) / BW
-                    if (colHit >= 0 && colHit < COLS) {
-                        i64 bi = rowHit * COLS + colHit
-                        if (bricks[bi] == 1) {
-                            bricks[bi] = 0
-                            remaining = remaining - 1
-                            score = score + 10
-                            if (score > best) {
-                                best = score
-                            }
-                            dy = -dy
-                        }
-                    }
-                }
-                # 挡板碰撞
-                if (ballY >= 16 && dx >= -1) {
-                    if (ballX >= paddle && ballX <= paddle + 4) {
-                        ballY = 15
-                        dy = -1
-                        i64 hit = as<i64>(ballX) - as<i64>(paddle)
-                        if (hit <= 1) {
-                            dx = -1
-                        } else if (hit >= 3) {
-                            dx = 1
-                        }
-                    }
-                }
-                # 掉落
-                if (ballY >= H - 1) {
-                    lives = lives - 1
-                    launched = false
-                    ballX = paddle + 2
-                    ballY = 16
-                    dx = 1
-                    dy = -1
-                    if (lives <= 0) {
-                        alive = false
-                        status = std.string.create("gameover")
-                    }
-                }
-                if (remaining <= 0) {
-                    cleared = true
-                    alive = false
-                    status = std.string.create("cleared")
-                }
-            }
-        }
-
-        String hud = std.string.concat(std.string.create("\x1b[H  BREAKOUT  score="), std.string.create_from_int(score))
-        hud = std.string.concat(hud, std.string.create("  best="))
-        hud = std.string.concat(hud, std.string.create_from_int(best))
-        hud = std.string.concat(hud, std.string.create("  lives="))
-        hud = std.string.concat(hud, std.string.create_from_int(lives))
-        hud = std.string.concat(hud, std.string.create("   A/D move  SPACE launch  Q quit"))
-        std.io.println(hud)
-
-        String border = std.string.create("  +")
-        i64 bi2 = 0
-        while (bi2 < W) {
-            border = std.string.concat_char(border, '-')
-            bi2 = bi2 + 1
-        }
-        border = std.string.concat_char(border, '+')
-        std.io.println(border)
-
-        for y in range(H) {
-            String rowR = std.string.create("  |")
-            for x in range(W) {
-                char cell = ' '
-                if (y >= 2 && y < 2 + ROWS) {
-                    i64 rowB = as<i64>(y) - 2
-                    i64 colB = as<i64>(x) / BW
-                    i64 idxB = rowB * COLS + colB
-                    if (bricks[idxB] == 1) {
-                        cell = '#'
-                    }
-                }
-                if (y == 16 && x >= paddle && x <= paddle + 4) {
-                    cell = '='
-                }
-                if (launched && x == ballX && y == ballY) {
-                    cell = 'O'
-                }
-                if (!launched && x == ballX && y == ballY) {
-                    cell = 'o'
-                }
-                rowR = std.string.concat_char(rowR, cell)
-            }
-            rowR = std.string.concat_char(rowR, '|')
-            std.io.println(rowR)
-        }
-        String bottom = std.string.create("  +")
-        i64 bi3 = 0
-        while (bi3 < W) {
-            bottom = std.string.concat_char(bottom, '-')
-            bi3 = bi3 + 1
-        }
-        bottom = std.string.concat_char(bottom, '+')
-        std.io.println(bottom)
-        if (!alive) {
-            if (cleared) {
-                std.io.println("        CLEARED!  R restart, Q quit")
-            } else {
-                std.io.println("        GAME OVER - R restart, Q quit")
-            }
-        } else if (!launched) {
-            std.io.println("        press SPACE to launch")
-        } else {
-            std.io.println("")
-        }
+        g.step()
+        g.draw()
         std.time.time_sleep(16)
     }
 
-    bool s1 = save_best(save, best)
-    bool s2 = write_stats(stats, score, best, status)
+    bool s1 = g.save()
+    String finalStatus = g.statusText()
+    bool quitting = std.string.string_equals(status, std.string.create("quit"))
+    if (quitting) {
+        finalStatus = status
+    }
+    bool s2 = writeStats(stats, g, finalStatus)
     std.io.print("\x1b[?1049l\x1b[?25h")
     if (!s1 || !s2) {
         std.io.println("[breakout] 存档写入失败")

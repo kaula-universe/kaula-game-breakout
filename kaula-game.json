@@ -3,11 +3,11 @@
   "schema": 1,
   "name": "breakout",
   "title": "打砖块",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "entry": "breakout.kl",
   "engine": "kaula",
   "author": "kaula-universe",
-  "description": "挡板接球，清空砖墙",
+  "description": "挡板接球，清空砖墙（现代 Kaula 语法实现）",
   "controls": "A/D 移动，SPACE 发球，R 重开，Q 退出",
   "min_compiler": "1.1.0"
 }

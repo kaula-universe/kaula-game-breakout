@@ -34,6 +34,15 @@ kaulac arcade play breakout              # 立即开玩
 操作：`A`/`D`（或 `h`/`l`）移动挡板，`SPACE` 发球，`R` 重开，`Q` 退出。
 每块砖 10 分，清空砖墙胜利；3 条命用完结束。
 
+## 实现（现代 Kaula 语法，v1.1.0）
+
+- `class Breakout` 封装砖墙数组、挡板/球状态、生命与渲染；
+- `interface Scorer` 统一计分接口；
+- `enum Phase` + `match`（状态文本、按键分派）；
+- lambda：捕获停止文件路径、发球随机方向；
+- 字符串方法链：`raw.trim().to_upper()`；
+- `range` 遍历砖墙与画布。
+
 ## 存档与统计
 
 - 进度：`~/.kaula/arcade/saves/breakout.save`（最高分）
